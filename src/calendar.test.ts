@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AuthError, listEvents, NotFoundError, patchProps, toAppointment, type GoogleEvent } from './calendar';
+import { AuthError, listEvents, NotFoundError, patchProps, RejectedError, toAppointment, type GoogleEvent } from './calendar';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -61,21 +61,28 @@ describe('listEvents', () => {
 });
 
 describe('patchProps', () => {
-  it('sends only the changed private properties', async () => {
-    const fetch = mockFetch(json(event('e1', { extendedProperties: { private: { ag_invoiced: 'x' } } })));
+  it('sends only the changed private properties, clearing with an empty string', async () => {
+    const fetch = mockFetch(json(event('e1', { extendedProperties: { private: { ag_invoiced: 'x', ag_notes: '' } } })));
 
     const appt = await patchProps('tok', 'c1', 'e1', { ag_invoiced: 'x', ag_notes: null });
 
     const [url, init] = fetch.mock.calls[0];
     expect(String(url)).toBe('https://www.googleapis.com/calendar/v3/calendars/c1/events/e1');
     expect(init?.method).toBe('PATCH');
-    expect(JSON.parse(String(init?.body))).toEqual({ extendedProperties: { private: { ag_invoiced: 'x', ag_notes: null } } });
+    expect(JSON.parse(String(init?.body))).toEqual({ extendedProperties: { private: { ag_invoiced: 'x', ag_notes: '' } } });
     expect(appt.props).toEqual({ ag_invoiced: 'x' });
   });
 
   it('raises AuthError when the token is rejected', async () => {
     mockFetch(json({}, 401));
     await expect(patchProps('tok', 'c1', 'e1', {})).rejects.toBeInstanceOf(AuthError);
+  });
+
+  it("raises RejectedError with Google's reason for a bad request", async () => {
+    mockFetch(json({ error: { code: 400, message: 'Required' } }, 400));
+    const err = await patchProps('tok', 'c1', 'e1', {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RejectedError);
+    expect((err as Error).message).toBe('Required');
   });
 
   it('raises NotFoundError for a deleted event', async () => {

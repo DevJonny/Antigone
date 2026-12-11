@@ -9,6 +9,7 @@ import {
   listEvents,
   NotFoundError,
   patchProps,
+  RejectedError,
   type CalendarInfo,
 } from './calendar';
 import { applyEdits, clientKey, findPayLink, queueEdit, type AgPatch, type Appointment, type Edit, type PayMethod } from './model';
@@ -96,17 +97,22 @@ export function useApp() {
     }
   }, []);
 
+  /** Uploads the queue, returning Google's reasons for any edits it refused. */
   const flush = useCallback(async (t: Token) => {
+    const refused: string[] = [];
     for (const edit of queueRef.current) {
       try {
         replaceEvent(await patchProps(t.accessToken, edit.calendarId, edit.eventId, edit.props));
       } catch (e) {
-        // A deleted event can never take the edit, so drop it.
-        if (!(e instanceof NotFoundError)) throw e;
+        // Neither a deleted event nor a refused edit can ever succeed, so drop the edit
+        // rather than let it block every sync behind it.
+        if (e instanceof RejectedError) refused.push(e.message);
+        else if (!(e instanceof NotFoundError)) throw e;
       }
       // Only drop the edit if nothing new was merged into it while it was in flight.
       updateQueue((q) => q.filter((e) => e !== edit));
     }
+    return refused;
   }, [replaceEvent, updateQueue]);
 
   const sync = useCallback(async () => {
@@ -115,7 +121,7 @@ export function useApp() {
     busy.current = true;
     setSyncing(true);
     try {
-      await flush(t);
+      const refused = await flush(t);
       const cals = await listCalendars(t.accessToken);
       setCalendars(cals);
       const ids = selectedRef.current ?? cals.filter((c) => c.primary).map((c) => c.id);
@@ -127,7 +133,7 @@ export function useApp() {
       setEvents(lists.flat().sort(byStart));
       setLastSync(Date.now());
       setUnreachable(false);
-      setError(null);
+      setError(refused.length ? `Google refused ${refused.length === 1 ? 'a change, so it was' : `${refused.length} changes, so they were`} discarded: ${refused.join('; ')}` : null);
     } catch (e) {
       fail(e);
     } finally {

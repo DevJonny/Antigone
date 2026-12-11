@@ -18,6 +18,8 @@ class FakeCalendar {
   events = new Map<string, GoogleEvent>();
   requests: { method: string; path: string; body?: unknown }[] = [];
   status = 200;
+  /** Events whose patches Google answers with 400. */
+  refuse = new Set<string>();
 
   add(id: string, over: Partial<GoogleEvent> = {}) {
     this.events.set(id, {
@@ -49,12 +51,12 @@ class FakeCalendar {
     const ev = id && this.events.get(id);
     if (!ev) return new Response('{}', { status: 404 });
     if (method === 'PATCH') {
-      const props: Record<string, string> = { ...ev.extendedProperties?.private };
-      for (const [k, v] of Object.entries(body.extendedProperties.private)) {
-        if (v === null) delete props[k];
-        else props[k] = v as string;
+      const patch: Record<string, string | null> = body.extendedProperties.private;
+      // Like Google, refuse a null value: there's no way to remove a key by patching.
+      if (this.refuse.has(id) || Object.values(patch).includes(null)) {
+        return new Response(JSON.stringify({ error: { code: 400, message: 'Required' } }), { status: 400 });
       }
-      ev.extendedProperties = { private: props };
+      ev.extendedProperties = { private: { ...ev.extendedProperties?.private, ...patch } as Record<string, string> };
     }
     return reply(ev);
   };
@@ -149,6 +151,34 @@ describe('connected', () => {
     await waitFor(() => expect(result.current.lastSync).not.toBeNull());
     expect(result.current.pending).toBe(0);
     expect(result.current.error).toBeNull();
+  });
+
+  it('clears a property by writing an empty string, which reads as absent', async () => {
+    signIn();
+    google.add('e1', { extendedProperties: { private: { ag_invoiced: 'x', ag_cash: '1' } } });
+    cache.set('queue', [{ calendarId: 'c1', eventId: 'e1', props: { ag_invoiced: 'y', ag_cash: null } }]);
+    const { result } = await start();
+
+    await waitFor(() => expect(result.current.lastSync).not.toBeNull());
+    expect(result.current.error).toBeNull();
+    expect(google.events.get('e1')?.extendedProperties?.private).toEqual({ ag_invoiced: 'y', ag_cash: '' });
+    expect(result.current.appointments[0].props).toEqual({ ag_invoiced: 'y' });
+  });
+
+  it('drops an edit Google refuses, says so, and still syncs the rest', async () => {
+    signIn();
+    google.add('e2');
+    google.refuse.add('e1');
+    cache.set('queue', [
+      { calendarId: 'c1', eventId: 'e1', props: { ag_notes: '1' } },
+      { calendarId: 'c1', eventId: 'e2', props: { ag_notes: '1' } },
+    ]);
+    const { result } = await start();
+
+    await waitFor(() => expect(result.current.lastSync).not.toBeNull());
+    expect(result.current.pending).toBe(0);
+    expect(result.current.error).toBe('Google refused a change, so it was discarded: Required');
+    expect(google.events.get('e2')?.extendedProperties?.private).toEqual({ ag_notes: '1' });
   });
 
   it('signs out visibly when Google rejects the token, keeping the edit', async () => {

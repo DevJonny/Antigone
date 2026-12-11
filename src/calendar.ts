@@ -4,6 +4,8 @@ const BASE = 'https://www.googleapis.com/calendar/v3';
 
 export class AuthError extends Error {}
 export class NotFoundError extends Error {}
+/** Google refused the request itself, so sending it again can never succeed. */
+export class RejectedError extends Error {}
 
 export interface CalendarInfo {
   id: string;
@@ -33,11 +35,26 @@ async function call<T>(token: string, path: string, init?: RequestInit): Promise
   });
   if (res.status === 401) throw new AuthError('Your Google session has expired.');
   if (res.status === 404 || res.status === 410) throw new NotFoundError(path);
+  if (res.status === 400) throw new RejectedError(await reason(res));
   if (!res.ok) throw new Error(`Google Calendar error ${res.status}: ${await res.text()}`);
   return res.json() as Promise<T>;
 }
 
+async function reason(res: Response) {
+  const text = await res.text();
+  try {
+    return (JSON.parse(text) as { error: { message: string } }).error.message;
+  } catch {
+    return text;
+  }
+}
+
 const enc = encodeURIComponent;
+
+/** A cleared property is stored as an empty string (see `patchProps`), which reads as absent. */
+function readProps(props: AgProps = {}): AgProps {
+  return Object.fromEntries(Object.entries(props).filter(([, v]) => v !== '')) as AgProps;
+}
 
 export function toAppointment(calendarId: string, ev: GoogleEvent): Appointment {
   return {
@@ -47,7 +64,7 @@ export function toAppointment(calendarId: string, ev: GoogleEvent): Appointment 
     start: ev.start.dateTime ?? ev.start.date!,
     end: ev.end.dateTime ?? ev.end.date!,
     allDay: !ev.start.dateTime,
-    props: ev.extendedProperties?.private ?? {},
+    props: readProps(ev.extendedProperties?.private),
   };
 }
 
@@ -85,11 +102,15 @@ export function getEvent(token: string, calendarId: string, eventId: string) {
   return call<GoogleEvent>(token, `/calendars/${enc(calendarId)}/events/${enc(eventId)}`);
 }
 
-/** Patch merges keys, so only the changed properties are sent; `null` deletes one. */
+/**
+ * Patch merges keys, so only the changed properties are sent. Google rejects a `null`
+ * value with 400 "Required", so a property is cleared by writing an empty string.
+ */
 export async function patchProps(token: string, calendarId: string, eventId: string, props: AgPatch) {
+  const body = Object.fromEntries(Object.entries(props).map(([k, v]) => [k, v ?? '']));
   const ev = await call<GoogleEvent>(token, `/calendars/${enc(calendarId)}/events/${enc(eventId)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ extendedProperties: { private: props } }),
+    body: JSON.stringify({ extendedProperties: { private: body } }),
   });
   return toAppointment(calendarId, ev);
 }

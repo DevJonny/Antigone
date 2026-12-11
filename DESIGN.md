@@ -30,6 +30,10 @@ All state lives on the Google Calendar event, in `extendedProperties.private`. T
 | `ag_paidBy` | `link`, `cash` or `transfer` |
 | `ag_cash` | Legacy `"1"` for cash, from before `ag_paidBy`; still read |
 
+Google rejects a `null` value in a patch with 400 "Required", and a patch can't remove a key, so clearing a property writes an empty string, which the app reads as absent.
+
+Queued edits upload before each refresh. An edit Google refuses with a 400 can never succeed, so it is discarded and the reason shown, rather than blocking every sync behind it.
+
 ## Clients and payment links
 
 SumUp's API has no payment-link or invoice endpoints, and its hosted checkouts expire after 30 minutes. So each client gets a reusable payment link created in the SumUp app, pasted into Antigone once.
