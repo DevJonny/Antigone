@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -34,7 +34,7 @@ jobs:
           npm run build
 
       - name: Create Pull Request if lockfile or manifests changed
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           commit-message: 'chore(deps): scheduled weekly dependency updates'
           branch: chore/weekly-dependency-updates
